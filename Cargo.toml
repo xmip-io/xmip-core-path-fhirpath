@@ -3,7 +3,7 @@ name = "xmip-core-path-fhirpath"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-path-fhirpath"
+repository = "https://github.com/xmip-io/xmip-core-path-fhirpath"
 description = "FHIRPath path technology: navigation, indexing, where, select, first, last, count and exists over a FHIR JSON resource, the first item read and written, for promote, demote, route and process. A xmip-core-path technology."
 publish.workspace = true
 
