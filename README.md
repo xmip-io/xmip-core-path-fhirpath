@@ -1,7 +1,8 @@
 # xmip-core-path-fhirpath
 
 FHIRPath path technology: navigation, indexing, where, select, first, last,
-count and exists over a FHIR JSON resource, the first item read and written,
+count and exists over a FHIR (Fast Healthcare Interoperability Resources)
+JSON (JavaScript Object Notation) resource, the first item read and written,
 for promote, demote, route and process. A technology of
 [xmip-core-path](https://github.com/xmip-io/xmip-core-path).
 
