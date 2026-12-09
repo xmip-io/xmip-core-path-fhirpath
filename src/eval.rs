@@ -138,9 +138,11 @@ fn equals(value: &Value, literal: &Literal) -> bool {
         (Value::Bool(flag), Literal::Bool(expected)) => flag == expected,
         (Value::Number(number), Literal::Integer(expected)) => match number.as_i64() {
             Some(integer) => integer == *expected,
-            // A whole number written with a point, `2.0 = 2`; the widening is
-            // exact for anything a FHIR resource holds.
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a whole number written with a point, `2.0 = 2`; the widening is \
+                          exact for anything a FHIR resource holds"
+            )]
             None => number.as_f64() == Some(*expected as f64),
         },
         (Value::Number(number), Literal::Decimal(expected)) => number.as_f64() == Some(*expected),
@@ -168,9 +170,9 @@ mod tests {
     }
 
     fn values(expression: &str, resource: &Value) -> Vec<Value> {
-        let parsed = Expression::parse(expression).expect("parses");
+        let parsed = Expression::parse(expression).expect("the expression should parse");
         evaluate(&parsed, resource)
-            .expect("evaluates")
+            .expect("the expression should evaluate")
             .into_iter()
             .map(|item| item.value.into_owned())
             .collect()
@@ -183,8 +185,8 @@ mod tests {
             values("Patient.name.given", &resource),
             vec![json!("Peter"), json!("James"), json!("Jim")]
         );
-        let parsed = Expression::parse("name.given").expect("parses");
-        let items = evaluate(&parsed, &resource).expect("evaluates");
+        let parsed = Expression::parse("name.given").expect("the expression should parse");
+        let items = evaluate(&parsed, &resource).expect("the expression should evaluate");
         assert_eq!(items[2].pointer.as_deref(), Some("/name/1/given/0"));
         assert_eq!(
             values("Patient.name.family", &resource),
@@ -243,21 +245,22 @@ mod tests {
             values("nowhere = 'x'", &resource),
             [] as [serde_json::Value; 0]
         );
-        let parsed = Expression::parse("name.count()").expect("parses");
-        let items = evaluate(&parsed, &resource).expect("evaluates");
+        let parsed = Expression::parse("name.count()").expect("the expression should parse");
+        let items = evaluate(&parsed, &resource).expect("the expression should evaluate");
         assert_eq!(items[0].pointer, None);
     }
 
     #[test]
     fn the_resource_type_must_agree_when_named() {
         let resource = patient();
-        let parsed = Expression::parse("Observation.value").expect("parses");
-        let refused = evaluate(&parsed, &resource).expect_err("refused");
+        let parsed = Expression::parse("Observation.value").expect("the expression should parse");
+        let refused =
+            evaluate(&parsed, &resource).expect_err("another resource type should be refused");
         assert_eq!(
             refused.message,
             "FHIRPath: the expression is for Observation, the resource is Patient"
         );
-        let untyped = Expression::parse("Patient.id").expect("parses");
+        let untyped = Expression::parse("Patient.id").expect("the expression should parse");
         assert!(evaluate(&untyped, &json!({"id": "x"})).is_err());
     }
 
