@@ -10,7 +10,7 @@ use contract::ContractError;
 
 /// One token of an expression, its text borrowed from the expression.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Token<'t> {
+pub(crate) enum Token<'t> {
     /// A member name, a resource type, a function name or `true`/`false`.
     Identifier(&'t str),
     /// A single-quoted string literal, quotes removed.
@@ -41,7 +41,7 @@ pub enum Token<'t> {
 /// # Errors
 /// A character that begins no token, an unterminated string, or a number that
 /// does not parse.
-pub fn tokenize(expression: &str) -> Result<Vec<Token<'_>>, ContractError> {
+pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token<'_>>, ContractError> {
     let mut reader = CharReader::new(expression);
     let mut tokens = Vec::new();
     while let Some(first) = reader.peek() {
@@ -62,7 +62,7 @@ pub fn tokenize(expression: &str) -> Result<Vec<Token<'_>>, ContractError> {
                 Token::Identifier(reader.take_while(|next| next.is_alphanumeric() || next == '_'))
             }
             other => {
-                return Err(error(format!(
+                return Err(error(format_args!(
                     "unexpected {other:?} at {} in {expression:?}",
                     reader.offset()
                 )));
@@ -83,7 +83,7 @@ fn text<'t>(reader: &mut CharReader<'t>) -> Result<Token<'t>, ContractError> {
     reader.bump();
     let body = reader.take_while(|character| character != '\'');
     if !reader.eat('\'') {
-        return Err(error(format!(
+        return Err(error(format_args!(
             "unterminated string in {:?}",
             reader.since(start)
         )));
@@ -92,12 +92,17 @@ fn text<'t>(reader: &mut CharReader<'t>) -> Result<Token<'t>, ContractError> {
 }
 
 /// Digits and points; a trailing point belongs to the next step.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "digits and points that do not parse are too many digits or too many points, \
+              which the refusal's quoted text shows"
+)]
 fn number(reader: &mut CharReader<'_>) -> Result<Token<'static>, ContractError> {
     let digits = reader
         .peek_while(|character| character.is_ascii_digit() || character == '.')
         .trim_end_matches('.');
     reader.eat_str(digits);
-    let not_a_number = || error(format!("{digits:?} is not a number"));
+    let not_a_number = || error(format_args!("{digits:?} is not a number"));
     Ok(if digits.contains('.') {
         Token::Decimal(digits.parse().map_err(|_| not_a_number())?)
     } else {

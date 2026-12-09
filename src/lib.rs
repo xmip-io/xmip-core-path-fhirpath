@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the content a Party sent: a length or offset that does not fit is \
+                  refused, never a panic; a test indexes what it checked, and its panic is \
+                  its failure"
+    )
+)]
 
 //! The `FHIRPath` path technology — a technology of `xmip-core-path`.
 //!
@@ -31,7 +41,7 @@ mod lexer;
 pub use expression::{Comparison, Expression, Literal, Step};
 
 use contract::ContractError;
-use eval::{evaluate, member_pointer};
+use eval::{evaluate, member_pointer, walk};
 use lexer::error;
 use path::{CompiledExpression, Content, Namespaces, PathLanguage, Rewriting, json};
 use serde_json::Value;
@@ -87,28 +97,24 @@ impl Compiled {
                 .iter()
                 .any(|step| !step.addresses_content());
         if computes {
-            return Err(error(format!(
+            return Err(error(format_args!(
                 "{path:?} computes a value; a write needs a place in the resource"
             )));
         }
         if let Some(first) = evaluate(expression, resource)?.into_iter().next() {
             if first.value.is_object() || first.value.is_array() {
-                return Err(error(format!("{path} is not a scalar")));
+                return Err(error(format_args!("{path} is not a scalar")));
             }
             return first
                 .pointer
-                .ok_or_else(|| error(format!("{path:?} addresses nothing to replace")));
+                .ok_or_else(|| error(format_args!("{path:?} addresses nothing to replace")));
         }
-        let nothing = || error(format!("{path:?} addresses nothing in the resource"));
+        let nothing = || error(format_args!("{path:?} addresses nothing in the resource"));
         let Some((Step::Member(name), parents)) = expression.steps.split_last() else {
             return Err(nothing());
         };
-        let parent = Expression {
-            resource_type: expression.resource_type.clone(),
-            steps: parents.to_vec(),
-            comparison: None,
-        };
-        match evaluate(&parent, resource)?.first() {
+        let resource_type = expression.resource_type.as_deref();
+        match walk(resource_type, parents, resource)?.first() {
             Some(object) if object.value.is_object() => Ok(member_pointer(
                 object.pointer.as_deref().unwrap_or_default(),
                 name,

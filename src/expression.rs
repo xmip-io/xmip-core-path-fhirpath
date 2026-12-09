@@ -98,7 +98,9 @@ impl Expression {
         let parsed = expression(&mut cursor)?;
         match cursor.peek() {
             None => Ok(parsed),
-            Some(token) => Err(error(format!("unexpected {token:?} after the expression"))),
+            Some(token) => Err(error(format_args!(
+                "unexpected {token:?} after the expression"
+            ))),
         }
     }
 }
@@ -111,7 +113,11 @@ fn expression(cursor: &mut Tokens<'_, '_>) -> Result<Expression, ContractError> 
             (Some((*name).to_owned()), Vec::new())
         }
         Some(Token::Identifier(name)) => (None, vec![Step::Member((*name).to_owned())]),
-        other => return Err(error(format!("expected a name to start, found {other:?}"))),
+        other => {
+            return Err(error(format_args!(
+                "expected a name to start, found {other:?}"
+            )));
+        }
     };
     loop {
         match cursor.peek() {
@@ -146,7 +152,11 @@ fn expression(cursor: &mut Tokens<'_, '_>) -> Result<Expression, ContractError> 
 fn step(cursor: &mut Tokens<'_, '_>) -> Result<Step, ContractError> {
     let name = match cursor.take() {
         Some(Token::Identifier(name)) => *name,
-        other => return Err(error(format!("expected a step after '.', found {other:?}"))),
+        other => {
+            return Err(error(format_args!(
+                "expected a step after '.', found {other:?}"
+            )));
+        }
     };
     if cursor.peek() != Some(&Token::OpenParen) {
         return Ok(Step::Member(name.to_owned()));
@@ -160,7 +170,11 @@ fn step(cursor: &mut Tokens<'_, '_>) -> Result<Step, ContractError> {
         "empty" => Step::Empty,
         "where" => criterion(cursor)?,
         "select" => Step::Select(member(cursor)?),
-        other => return Err(error(format!("{other}() is not a function this core has"))),
+        other => {
+            return Err(error(format_args!(
+                "{other}() is not a function this core has"
+            )));
+        }
     };
     cursor.expect(&Token::CloseParen)?;
     Ok(step)
@@ -171,7 +185,11 @@ fn criterion(cursor: &mut Tokens<'_, '_>) -> Result<Step, ContractError> {
     let comparison = match cursor.take() {
         Some(Token::Equal) => Comparison::Equal,
         Some(Token::NotEqual) => Comparison::NotEqual,
-        other => return Err(error(format!("where() needs = or !=, found {other:?}"))),
+        other => {
+            return Err(error(format_args!(
+                "where() needs = or !=, found {other:?}"
+            )));
+        }
     };
     let literal = literal(cursor)?;
     Ok(Step::Where {
@@ -184,16 +202,26 @@ fn criterion(cursor: &mut Tokens<'_, '_>) -> Result<Step, ContractError> {
 fn member(cursor: &mut Tokens<'_, '_>) -> Result<String, ContractError> {
     match cursor.take() {
         Some(Token::Identifier(name)) => Ok((*name).to_owned()),
-        other => Err(error(format!("expected a member name, found {other:?}"))),
+        other => Err(error(format_args!(
+            "expected a member name, found {other:?}"
+        ))),
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a negative index out of range says nothing the refusal does not"
+)]
 fn index(cursor: &mut Tokens<'_, '_>) -> Result<usize, ContractError> {
     let index = match cursor.take() {
         Some(Token::Integer(index)) => {
-            usize::try_from(*index).map_err(|_| error(format!("[{index}] is not an index")))?
+            usize::try_from(*index).map_err(|_| error(format_args!("[{index}] is not an index")))?
         }
-        other => return Err(error(format!("expected an index in [], found {other:?}"))),
+        other => {
+            return Err(error(format_args!(
+                "expected an index in [], found {other:?}"
+            )));
+        }
     };
     cursor.expect(&Token::CloseBracket)?;
     Ok(index)
@@ -206,7 +234,7 @@ fn literal(cursor: &mut Tokens<'_, '_>) -> Result<Literal, ContractError> {
         Some(Token::Decimal(decimal)) => Ok(Literal::Decimal(*decimal)),
         Some(Token::Identifier("true")) => Ok(Literal::Bool(true)),
         Some(Token::Identifier("false")) => Ok(Literal::Bool(false)),
-        other => Err(error(format!("expected a literal, found {other:?}"))),
+        other => Err(error(format_args!("expected a literal, found {other:?}"))),
     }
 }
 
