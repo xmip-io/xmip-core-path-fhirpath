@@ -8,13 +8,13 @@
 use codec::char_reader::CharReader;
 use contract::ContractError;
 
-/// One token of an expression.
+/// One token of an expression, its text borrowed from the expression.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Token {
+pub(crate) enum Token<'t> {
     /// A member name, a resource type, a function name or `true`/`false`.
-    Identifier(String),
+    Identifier(&'t str),
     /// A single-quoted string literal, quotes removed.
-    Text(String),
+    Text(&'t str),
     /// A whole number.
     Integer(i64),
     /// A number with a point.
@@ -41,7 +41,7 @@ pub enum Token {
 /// # Errors
 /// A character that begins no token, an unterminated string, or a number that
 /// does not parse.
-pub fn tokenize(expression: &str) -> Result<Vec<Token>, ContractError> {
+pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token<'_>>, ContractError> {
     let mut reader = CharReader::new(expression);
     let mut tokens = Vec::new();
     while let Some(first) = reader.peek() {
@@ -59,11 +59,10 @@ pub fn tokenize(expression: &str) -> Result<Vec<Token>, ContractError> {
             '\'' => text(&mut reader)?,
             character if character.is_ascii_digit() => number(&mut reader)?,
             character if character.is_alphabetic() || character == '_' => {
-                let name = reader.take_while(|next| next.is_alphanumeric() || next == '_');
-                Token::Identifier(name.to_string())
+                Token::Identifier(reader.take_while(|next| next.is_alphanumeric() || next == '_'))
             }
             other => {
-                return Err(error(format!(
+                return Err(error(format_args!(
                     "unexpected {other:?} at {} in {expression:?}",
                     reader.offset()
                 )));
@@ -74,31 +73,36 @@ pub fn tokenize(expression: &str) -> Result<Vec<Token>, ContractError> {
     Ok(tokens)
 }
 
-fn single(reader: &mut CharReader<'_>, token: Token) -> Token {
+fn single<'t>(reader: &mut CharReader<'_>, token: Token<'t>) -> Token<'t> {
     reader.bump();
     token
 }
 
-fn text(reader: &mut CharReader<'_>) -> Result<Token, ContractError> {
+fn text<'t>(reader: &mut CharReader<'t>) -> Result<Token<'t>, ContractError> {
     let start = reader.offset();
     reader.bump();
     let body = reader.take_while(|character| character != '\'');
     if !reader.eat('\'') {
-        return Err(error(format!(
+        return Err(error(format_args!(
             "unterminated string in {:?}",
             reader.since(start)
         )));
     }
-    Ok(Token::Text(body.to_string()))
+    Ok(Token::Text(body))
 }
 
 /// Digits and points; a trailing point belongs to the next step.
-fn number(reader: &mut CharReader<'_>) -> Result<Token, ContractError> {
+#[expect(
+    clippy::map_err_ignore,
+    reason = "digits and points that do not parse are too many digits or too many points, \
+              which the refusal's quoted text shows"
+)]
+fn number(reader: &mut CharReader<'_>) -> Result<Token<'static>, ContractError> {
     let digits = reader
         .peek_while(|character| character.is_ascii_digit() || character == '.')
         .trim_end_matches('.');
     reader.eat_str(digits);
-    let not_a_number = || error(format!("{digits:?} is not a number"));
+    let not_a_number = || error(format_args!("{digits:?} is not a number"));
     Ok(if digits.contains('.') {
         Token::Decimal(digits.parse().map_err(|_| not_a_number())?)
     } else {
@@ -118,22 +122,23 @@ mod tests {
 
     #[test]
     fn tokenizes_every_kind() {
-        let tokens = tokenize("Patient.name[0].where(use = 'official') != 2.5").expect("lexes");
+        let tokens = tokenize("Patient.name[0].where(use = 'official') != 2.5")
+            .expect("the expression should lex");
         assert_eq!(
             tokens,
             vec![
-                Token::Identifier("Patient".into()),
+                Token::Identifier("Patient"),
                 Token::Dot,
-                Token::Identifier("name".into()),
+                Token::Identifier("name"),
                 Token::OpenBracket,
                 Token::Integer(0),
                 Token::CloseBracket,
                 Token::Dot,
-                Token::Identifier("where".into()),
+                Token::Identifier("where"),
                 Token::OpenParen,
-                Token::Identifier("use".into()),
+                Token::Identifier("use"),
                 Token::Equal,
-                Token::Text("official".into()),
+                Token::Text("official"),
                 Token::CloseParen,
                 Token::NotEqual,
                 Token::Decimal(2.5),
@@ -143,14 +148,14 @@ mod tests {
 
     #[test]
     fn a_trailing_point_belongs_to_the_next_step_not_the_number() {
-        let tokens = tokenize("x[1].y").expect("lexes");
+        let tokens = tokenize("x[1].y").expect("the expression should lex");
         assert_eq!(tokens[2], Token::Integer(1));
         assert_eq!(tokens[4], Token::Dot);
     }
 
     #[test]
     fn refuses_stray_characters_and_open_strings() {
-        let stray = tokenize("a # b").expect_err("refused");
+        let stray = tokenize("a # b").expect_err("a stray character should be refused");
         assert!(stray.message.contains("'#'"), "{}", stray.message);
         assert!(tokenize("a = 'open").is_err());
         assert!(tokenize("a ! b").is_err());
@@ -158,27 +163,27 @@ mod tests {
 
     #[test]
     fn multibyte_whitespace_and_letters_lex_without_panic() {
-        let tokens =
-            tokenize("Patient\u{a0}.\u{3000}naam\u{2003}=\u{a0}'Zoë 名前'").expect("lexes");
+        let tokens = tokenize("Patient\u{a0}.\u{3000}naam\u{2003}=\u{a0}'Zoë 名前'")
+            .expect("the expression should lex");
         assert_eq!(
             tokens,
             vec![
-                Token::Identifier("Patient".into()),
+                Token::Identifier("Patient"),
                 Token::Dot,
-                Token::Identifier("naam".into()),
+                Token::Identifier("naam"),
                 Token::Equal,
-                Token::Text("Zoë 名前".into()),
+                Token::Text("Zoë 名前"),
             ]
         );
         assert_eq!(
-            tokenize("Straße.名前").expect("lexes"),
+            tokenize("Straße.名前").expect("the expression should lex"),
             vec![
-                Token::Identifier("Straße".into()),
+                Token::Identifier("Straße"),
                 Token::Dot,
-                Token::Identifier("名前".into()),
+                Token::Identifier("名前"),
             ]
         );
-        let stray = tokenize("a\u{a0}€").expect_err("refused");
+        let stray = tokenize("a\u{a0}€").expect_err("a stray character should be refused");
         assert!(stray.message.contains("'€' at 3"), "{}", stray.message);
         assert!(tokenize("a = 'öpen\u{a0}").is_err());
     }

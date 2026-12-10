@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the content a Party sent: a length or offset that does not fit is \
+                  refused, never a panic; a test indexes what it checked, and its panic is \
+                  its failure"
+    )
+)]
 
 //! The `FHIRPath` path technology — a technology of `xmip-core-path`.
 //!
@@ -31,13 +41,14 @@ mod lexer;
 pub use expression::{Comparison, Expression, Literal, Step};
 
 use contract::ContractError;
-use eval::{evaluate, member_pointer};
+use eval::{evaluate, member_pointer, walk};
 use lexer::error;
 use path::{CompiledExpression, Content, Namespaces, PathLanguage, Rewriting, json};
 use serde_json::Value;
 use xcore::ScalarValue;
 
 /// The language `fhirpath`.
+#[derive(Debug)]
 pub struct FhirPathLanguage;
 
 impl PathLanguage for FhirPathLanguage {
@@ -86,29 +97,24 @@ impl Compiled {
                 .iter()
                 .any(|step| !step.addresses_content());
         if computes {
-            return Err(error(format!(
+            return Err(error(format_args!(
                 "{path:?} computes a value; a write needs a place in the resource"
             )));
         }
-        if let Some(first) = evaluate(expression, resource)?.first() {
+        if let Some(first) = evaluate(expression, resource)?.into_iter().next() {
             if first.value.is_object() || first.value.is_array() {
-                return Err(error(format!("{path} is not a scalar")));
+                return Err(error(format_args!("{path} is not a scalar")));
             }
             return first
                 .pointer
-                .clone()
-                .ok_or_else(|| error(format!("{path:?} addresses nothing to replace")));
+                .ok_or_else(|| error(format_args!("{path:?} addresses nothing to replace")));
         }
-        let nothing = || error(format!("{path:?} addresses nothing in the resource"));
+        let nothing = || error(format_args!("{path:?} addresses nothing in the resource"));
         let Some((Step::Member(name), parents)) = expression.steps.split_last() else {
             return Err(nothing());
         };
-        let parent = Expression {
-            resource_type: expression.resource_type.clone(),
-            steps: parents.to_vec(),
-            comparison: None,
-        };
-        match evaluate(&parent, resource)?.first() {
+        let resource_type = expression.resource_type.as_deref();
+        match walk(resource_type, parents, resource)?.first() {
             Some(object) if object.value.is_object() => Ok(member_pointer(
                 object.pointer.as_deref().unwrap_or_default(),
                 name,
@@ -174,44 +180,53 @@ mod tests {
         let patient = stream(PATIENT);
         let content = Content::of(&patient);
         assert_eq!(
-            read(&content, "Patient.name.given").expect("reads"),
+            read(&content, "Patient.name.given").expect("the expression should read"),
             Some(ScalarValue::Text("Peter".into()))
         );
         assert_eq!(
-            read(&content, "Patient.name.where(use = 'usual').given.first()").expect("reads"),
+            read(&content, "Patient.name.where(use = 'usual').given.first()")
+                .expect("the expression should read"),
             Some(ScalarValue::Text("Jim".into()))
         );
         assert_eq!(
-            read(&content, "identifier.where(system = 'urn:mrn').value").expect("reads"),
+            read(&content, "identifier.where(system = 'urn:mrn').value")
+                .expect("the expression should read"),
             Some(ScalarValue::Text("12345".into()))
         );
         assert_eq!(
-            read(&content, "Patient.active").expect("reads"),
+            read(&content, "Patient.active").expect("the expression should read"),
             Some(ScalarValue::Bool(true))
         );
         assert_eq!(
-            read(&content, "multipleBirthInteger").expect("reads"),
+            read(&content, "multipleBirthInteger").expect("the expression should read"),
             Some(ScalarValue::Integer(2))
         );
         assert_eq!(
-            read(&content, "weight").expect("reads"),
+            read(&content, "weight").expect("the expression should read"),
             Some(ScalarValue::Decimal(72.5))
         );
         assert_eq!(
-            read(&content, "name.given.count()").expect("reads"),
+            read(&content, "name.given.count()").expect("the expression should read"),
             Some(ScalarValue::Integer(3))
         );
         assert_eq!(
-            read(&content, "name.exists()").expect("reads"),
+            read(&content, "name.exists()").expect("the expression should read"),
             Some(ScalarValue::Bool(true))
         );
         assert_eq!(
-            read(&content, "deceasedBoolean = false").expect("reads"),
+            read(&content, "deceasedBoolean = false").expect("the expression should read"),
             Some(ScalarValue::Bool(true))
         );
-        assert_eq!(read(&content, "Patient.birthDate").expect("reads"), None);
-        assert_eq!(read(&content, "Patient.name[5]").expect("reads"), None);
-        let structure_read = read(&content, "Patient.name").expect_err("refused");
+        assert_eq!(
+            read(&content, "Patient.birthDate").expect("the expression should read"),
+            None
+        );
+        assert_eq!(
+            read(&content, "Patient.name[5]").expect("the expression should read"),
+            None
+        );
+        let structure_read =
+            read(&content, "Patient.name").expect_err("a structure read should be refused");
         assert_eq!(
             structure_read.message,
             "FHIRPath: Patient.name is not a scalar"
@@ -224,45 +239,47 @@ mod tests {
     fn rewrites_the_first_addressed_scalar_into_a_new_stream() {
         let mut rewriting = Rewriting::of(&stream(PATIENT), StreamId::new(2));
         let mut write = |path: &str, value: ScalarValue| write(&mut rewriting, path, value);
-        write("Patient.name.given", ScalarValue::Text("Pete".into())).expect("replaces");
+        write("Patient.name.given", ScalarValue::Text("Pete".into()))
+            .expect("the value should be replaced");
         write(
             "Patient.name.where(use = 'usual').given.last()",
             ScalarValue::Text("Jimmy".into()),
         )
-        .expect("replaces");
-        write("Patient.active", ScalarValue::Bool(false)).expect("replaces");
-        write("Patient.birthDate", ScalarValue::Text("1974-12-25".into())).expect("adds");
+        .expect("the value should be replaced");
+        write("Patient.active", ScalarValue::Bool(false)).expect("the value should be replaced");
+        write("Patient.birthDate", ScalarValue::Text("1974-12-25".into()))
+            .expect("the member should be added");
         write(
             "Patient.name[1].family",
             ScalarValue::Text("Chalmers".into()),
         )
-        .expect("adds");
-        let out = rewriting.finish().expect("finishes");
+        .expect("the member should be added");
+        let out = rewriting.finish().expect("the rewriting should finish");
         assert_eq!(out.id(), StreamId::new(2));
         assert_eq!(out.media_type(), Some("application/json"));
         let back = Content::of(&out);
         assert_eq!(
-            read(&back, "name.given").expect("reads"),
+            read(&back, "name.given").expect("the expression should read"),
             Some(ScalarValue::Text("Pete".into()))
         );
         assert_eq!(
-            read(&back, "name[0].given[1]").expect("reads"),
+            read(&back, "name[0].given[1]").expect("the expression should read"),
             Some(ScalarValue::Text("James".into()))
         );
         assert_eq!(
-            read(&back, "name[1].given").expect("reads"),
+            read(&back, "name[1].given").expect("the expression should read"),
             Some(ScalarValue::Text("Jimmy".into()))
         );
         assert_eq!(
-            read(&back, "active").expect("reads"),
+            read(&back, "active").expect("the expression should read"),
             Some(ScalarValue::Bool(false))
         );
         assert_eq!(
-            read(&back, "birthDate").expect("reads"),
+            read(&back, "birthDate").expect("the expression should read"),
             Some(ScalarValue::Text("1974-12-25".into()))
         );
         assert_eq!(
-            read(&back, "name.where(use = 'usual').family").expect("reads"),
+            read(&back, "name.where(use = 'usual').family").expect("the expression should read"),
             Some(ScalarValue::Text("Chalmers".into()))
         );
     }
@@ -275,7 +292,7 @@ mod tests {
             "Patient.name.count()",
             ScalarValue::Integer(0),
         )
-        .expect_err("refused");
+        .expect_err("a write that computes should be refused");
         assert_eq!(
             computes.message,
             "FHIRPath: \"Patient.name.count()\" computes a value; a write needs a place in \
@@ -288,7 +305,7 @@ mod tests {
             "Patient.contact.name.family",
             ScalarValue::Null,
         )
-        .expect_err("refused");
+        .expect_err("a write into nothing should be refused");
         assert_eq!(
             nowhere.message,
             "FHIRPath: \"Patient.contact.name.family\" addresses nothing in the resource"
@@ -302,7 +319,7 @@ mod tests {
         let broken = stream("{nope");
         assert!(read(&Content::of(&broken), "id").is_err());
         let list = stream("[1,2]");
-        let refused = read(&Content::of(&list), "id").expect_err("refused");
+        let refused = read(&Content::of(&list), "id").expect_err("a JSON array should be refused");
         assert_eq!(
             refused.message,
             "FHIRPath: the Stream is JSON but not a resource"

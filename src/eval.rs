@@ -17,11 +17,11 @@ use std::borrow::Cow;
 /// One item of a collection: a value, and where in the resource it sits when
 /// it sits anywhere.
 #[derive(Debug)]
-pub struct Item<'a> {
+pub(crate) struct Item<'a> {
     /// The value; borrowed from the resource, or owned when computed.
-    pub value: Cow<'a, Value>,
+    pub(crate) value: Cow<'a, Value>,
     /// The JSON pointer to the value in the resource; `None` when computed.
-    pub pointer: Option<String>,
+    pub(crate) pointer: Option<String>,
 }
 
 impl<'a> Item<'a> {
@@ -45,23 +45,15 @@ impl<'a> Item<'a> {
 /// # Errors
 /// The expression names a resource type and the resource's `resourceType` is
 /// another, or absent.
-pub fn evaluate<'a>(
+pub(crate) fn evaluate<'a>(
     expression: &Expression,
     resource: &'a Value,
 ) -> Result<Vec<Item<'a>>, ContractError> {
-    if let Some(expected) = &expression.resource_type {
-        let actual = resource.get("resourceType").and_then(Value::as_str);
-        if actual != Some(expected.as_str()) {
-            return Err(error(format!(
-                "the expression is for {expected}, the resource is {}",
-                actual.unwrap_or("of no type")
-            )));
-        }
-    }
-    let mut collection = vec![Item::at(resource, String::new())];
-    for step in &expression.steps {
-        collection = apply(step, collection);
-    }
+    let collection = walk(
+        expression.resource_type.as_deref(),
+        &expression.steps,
+        resource,
+    )?;
     Ok(match &expression.comparison {
         None => collection,
         Some((comparison, literal)) => compare(&collection, *comparison, literal)
@@ -69,6 +61,33 @@ pub fn evaluate<'a>(
             .into_iter()
             .collect(),
     })
+}
+
+/// The collection `steps` take `resource` to, the resource first checked to
+/// be of `resource_type` where one is named: an expression's steps, or the
+/// first of them, compared with nothing.
+///
+/// # Errors
+/// The resource's `resourceType` is another than `resource_type`, or absent.
+pub(crate) fn walk<'a>(
+    resource_type: Option<&str>,
+    steps: &[Step],
+    resource: &'a Value,
+) -> Result<Vec<Item<'a>>, ContractError> {
+    if let Some(expected) = resource_type {
+        let actual = resource.get("resourceType").and_then(Value::as_str);
+        if actual != Some(expected) {
+            return Err(error(format_args!(
+                "the expression is for {expected}, the resource is {}",
+                actual.unwrap_or("of no type")
+            )));
+        }
+    }
+    let mut collection = vec![Item::at(resource, String::new())];
+    for step in steps {
+        collection = apply(step, collection);
+    }
+    Ok(collection)
 }
 
 fn apply<'a>(step: &Step, collection: Vec<Item<'a>>) -> Vec<Item<'a>> {
@@ -114,7 +133,7 @@ fn member<'a>(item: &Item<'a>, name: &str) -> Vec<Item<'a>> {
 
 /// The JSON pointer of member `name` under `parent`, RFC 6901 escaping applied.
 #[must_use]
-pub fn member_pointer(parent: &str, name: &str) -> String {
+pub(crate) fn member_pointer(parent: &str, name: &str) -> String {
     format!("{parent}/{}", contract::place::escape(name))
 }
 
@@ -138,9 +157,11 @@ fn equals(value: &Value, literal: &Literal) -> bool {
         (Value::Bool(flag), Literal::Bool(expected)) => flag == expected,
         (Value::Number(number), Literal::Integer(expected)) => match number.as_i64() {
             Some(integer) => integer == *expected,
-            // A whole number written with a point, `2.0 = 2`; the widening is
-            // exact for anything a FHIR resource holds.
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a whole number written with a point, `2.0 = 2`; the widening is \
+                          exact for anything a FHIR resource holds"
+            )]
             None => number.as_f64() == Some(*expected as f64),
         },
         (Value::Number(number), Literal::Decimal(expected)) => number.as_f64() == Some(*expected),
@@ -168,9 +189,9 @@ mod tests {
     }
 
     fn values(expression: &str, resource: &Value) -> Vec<Value> {
-        let parsed = Expression::parse(expression).expect("parses");
+        let parsed = Expression::parse(expression).expect("the expression should parse");
         evaluate(&parsed, resource)
-            .expect("evaluates")
+            .expect("the expression should evaluate")
             .into_iter()
             .map(|item| item.value.into_owned())
             .collect()
@@ -183,8 +204,8 @@ mod tests {
             values("Patient.name.given", &resource),
             vec![json!("Peter"), json!("James"), json!("Jim")]
         );
-        let parsed = Expression::parse("name.given").expect("parses");
-        let items = evaluate(&parsed, &resource).expect("evaluates");
+        let parsed = Expression::parse("name.given").expect("the expression should parse");
+        let items = evaluate(&parsed, &resource).expect("the expression should evaluate");
         assert_eq!(items[2].pointer.as_deref(), Some("/name/1/given/0"));
         assert_eq!(
             values("Patient.name.family", &resource),
@@ -192,7 +213,7 @@ mod tests {
         );
         assert_eq!(
             values("Patient.nowhere.deeper", &resource),
-            [] as [serde_json::Value; 0]
+            [] as [Value; 0]
         );
     }
 
@@ -215,9 +236,9 @@ mod tests {
         );
         assert_eq!(
             values("name.where(family = 'Nobody')", &resource),
-            [] as [serde_json::Value; 0]
+            [] as [Value; 0]
         );
-        assert_eq!(values("name[7]", &resource), [] as [serde_json::Value; 0]);
+        assert_eq!(values("name[7]", &resource), [] as [Value; 0]);
     }
 
     #[test]
@@ -239,25 +260,23 @@ mod tests {
             values("name.given = 'Peter'", &resource),
             vec![json!(false)]
         );
-        assert_eq!(
-            values("nowhere = 'x'", &resource),
-            [] as [serde_json::Value; 0]
-        );
-        let parsed = Expression::parse("name.count()").expect("parses");
-        let items = evaluate(&parsed, &resource).expect("evaluates");
+        assert_eq!(values("nowhere = 'x'", &resource), [] as [Value; 0]);
+        let parsed = Expression::parse("name.count()").expect("the expression should parse");
+        let items = evaluate(&parsed, &resource).expect("the expression should evaluate");
         assert_eq!(items[0].pointer, None);
     }
 
     #[test]
     fn the_resource_type_must_agree_when_named() {
         let resource = patient();
-        let parsed = Expression::parse("Observation.value").expect("parses");
-        let refused = evaluate(&parsed, &resource).expect_err("refused");
+        let parsed = Expression::parse("Observation.value").expect("the expression should parse");
+        let refused =
+            evaluate(&parsed, &resource).expect_err("another resource type should be refused");
         assert_eq!(
             refused.message,
             "FHIRPath: the expression is for Observation, the resource is Patient"
         );
-        let untyped = Expression::parse("Patient.id").expect("parses");
+        let untyped = Expression::parse("Patient.id").expect("the expression should parse");
         assert!(evaluate(&untyped, &json!({"id": "x"})).is_err());
     }
 

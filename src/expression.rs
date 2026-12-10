@@ -98,20 +98,26 @@ impl Expression {
         let parsed = expression(&mut cursor)?;
         match cursor.peek() {
             None => Ok(parsed),
-            Some(token) => Err(error(format!("unexpected {token:?} after the expression"))),
+            Some(token) => Err(error(format_args!(
+                "unexpected {token:?} after the expression"
+            ))),
         }
     }
 }
 
-type Tokens<'a> = Cursor<'a, Token>;
+type Tokens<'c, 't> = Cursor<'c, Token<'t>>;
 
-fn expression(cursor: &mut Tokens<'_>) -> Result<Expression, ContractError> {
+fn expression(cursor: &mut Tokens<'_, '_>) -> Result<Expression, ContractError> {
     let (resource_type, mut steps) = match cursor.take() {
         Some(Token::Identifier(name)) if name.starts_with(char::is_uppercase) => {
-            (Some(name.clone()), Vec::new())
+            (Some((*name).to_owned()), Vec::new())
         }
-        Some(Token::Identifier(name)) => (None, vec![Step::Member(name.clone())]),
-        other => return Err(error(format!("expected a name to start, found {other:?}"))),
+        Some(Token::Identifier(name)) => (None, vec![Step::Member((*name).to_owned())]),
+        other => {
+            return Err(error(format_args!(
+                "expected a name to start, found {other:?}"
+            )));
+        }
     };
     loop {
         match cursor.peek() {
@@ -143,16 +149,20 @@ fn expression(cursor: &mut Tokens<'_>) -> Result<Expression, ContractError> {
     })
 }
 
-fn step(cursor: &mut Tokens<'_>) -> Result<Step, ContractError> {
+fn step(cursor: &mut Tokens<'_, '_>) -> Result<Step, ContractError> {
     let name = match cursor.take() {
-        Some(Token::Identifier(name)) => name.clone(),
-        other => return Err(error(format!("expected a step after '.', found {other:?}"))),
+        Some(Token::Identifier(name)) => *name,
+        other => {
+            return Err(error(format_args!(
+                "expected a step after '.', found {other:?}"
+            )));
+        }
     };
     if cursor.peek() != Some(&Token::OpenParen) {
-        return Ok(Step::Member(name));
+        return Ok(Step::Member(name.to_owned()));
     }
     cursor.advance(1);
-    let step = match name.as_str() {
+    let step = match name {
         "first" => Step::First,
         "last" => Step::Last,
         "count" => Step::Count,
@@ -160,18 +170,26 @@ fn step(cursor: &mut Tokens<'_>) -> Result<Step, ContractError> {
         "empty" => Step::Empty,
         "where" => criterion(cursor)?,
         "select" => Step::Select(member(cursor)?),
-        other => return Err(error(format!("{other}() is not a function this core has"))),
+        other => {
+            return Err(error(format_args!(
+                "{other}() is not a function this core has"
+            )));
+        }
     };
     cursor.expect(&Token::CloseParen)?;
     Ok(step)
 }
 
-fn criterion(cursor: &mut Tokens<'_>) -> Result<Step, ContractError> {
+fn criterion(cursor: &mut Tokens<'_, '_>) -> Result<Step, ContractError> {
     let member = member(cursor)?;
     let comparison = match cursor.take() {
         Some(Token::Equal) => Comparison::Equal,
         Some(Token::NotEqual) => Comparison::NotEqual,
-        other => return Err(error(format!("where() needs = or !=, found {other:?}"))),
+        other => {
+            return Err(error(format_args!(
+                "where() needs = or !=, found {other:?}"
+            )));
+        }
     };
     let literal = literal(cursor)?;
     Ok(Step::Where {
@@ -181,32 +199,42 @@ fn criterion(cursor: &mut Tokens<'_>) -> Result<Step, ContractError> {
     })
 }
 
-fn member(cursor: &mut Tokens<'_>) -> Result<String, ContractError> {
+fn member(cursor: &mut Tokens<'_, '_>) -> Result<String, ContractError> {
     match cursor.take() {
-        Some(Token::Identifier(name)) => Ok(name.clone()),
-        other => Err(error(format!("expected a member name, found {other:?}"))),
+        Some(Token::Identifier(name)) => Ok((*name).to_owned()),
+        other => Err(error(format_args!(
+            "expected a member name, found {other:?}"
+        ))),
     }
 }
 
-fn index(cursor: &mut Tokens<'_>) -> Result<usize, ContractError> {
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a negative index out of range says nothing the refusal does not"
+)]
+fn index(cursor: &mut Tokens<'_, '_>) -> Result<usize, ContractError> {
     let index = match cursor.take() {
         Some(Token::Integer(index)) => {
-            usize::try_from(*index).map_err(|_| error(format!("[{index}] is not an index")))?
+            usize::try_from(*index).map_err(|_| error(format_args!("[{index}] is not an index")))?
         }
-        other => return Err(error(format!("expected an index in [], found {other:?}"))),
+        other => {
+            return Err(error(format_args!(
+                "expected an index in [], found {other:?}"
+            )));
+        }
     };
     cursor.expect(&Token::CloseBracket)?;
     Ok(index)
 }
 
-fn literal(cursor: &mut Tokens<'_>) -> Result<Literal, ContractError> {
+fn literal(cursor: &mut Tokens<'_, '_>) -> Result<Literal, ContractError> {
     match cursor.take() {
-        Some(Token::Text(text)) => Ok(Literal::Text(text.clone())),
+        Some(Token::Text(text)) => Ok(Literal::Text((*text).to_owned())),
         Some(Token::Integer(integer)) => Ok(Literal::Integer(*integer)),
         Some(Token::Decimal(decimal)) => Ok(Literal::Decimal(*decimal)),
-        Some(Token::Identifier(word)) if word == "true" => Ok(Literal::Bool(true)),
-        Some(Token::Identifier(word)) if word == "false" => Ok(Literal::Bool(false)),
-        other => Err(error(format!("expected a literal, found {other:?}"))),
+        Some(Token::Identifier("true")) => Ok(Literal::Bool(true)),
+        Some(Token::Identifier("false")) => Ok(Literal::Bool(false)),
+        other => Err(error(format_args!("expected a literal, found {other:?}"))),
     }
 }
 
@@ -217,7 +245,7 @@ mod tests {
     #[test]
     fn parses_a_typed_path_with_every_step_kind() {
         let expression = Expression::parse("Patient.name.where(use = 'official')[0].given.first()")
-            .expect("parses");
+            .expect("the expression should parse");
         assert_eq!(expression.resource_type.as_deref(), Some("Patient"));
         assert_eq!(
             expression.steps,
@@ -238,7 +266,8 @@ mod tests {
 
     #[test]
     fn a_lower_case_start_is_a_member_and_a_comparison_may_follow() {
-        let expression = Expression::parse("name.count() != 2").expect("parses");
+        let expression =
+            Expression::parse("name.count() != 2").expect("the expression should parse");
         assert_eq!(expression.resource_type, None);
         assert_eq!(
             expression.steps,
@@ -248,7 +277,7 @@ mod tests {
             expression.comparison,
             Some((Comparison::NotEqual, Literal::Integer(2)))
         );
-        let flag = Expression::parse("active = true").expect("parses");
+        let flag = Expression::parse("active = true").expect("the expression should parse");
         assert_eq!(
             flag.comparison,
             Some((Comparison::Equal, Literal::Bool(true)))
@@ -257,7 +286,8 @@ mod tests {
 
     #[test]
     fn refuses_what_the_core_does_not_have() {
-        let unknown = Expression::parse("Patient.name.trim()").expect_err("refused");
+        let unknown = Expression::parse("Patient.name.trim()")
+            .expect_err("a function the core lacks should be refused");
         assert_eq!(
             unknown.message,
             "FHIRPath: trim() is not a function this core has"
@@ -267,7 +297,8 @@ mod tests {
         assert!(Expression::parse("Patient.name 'x'").is_err());
         assert!(Expression::parse("").is_err());
         assert!(Expression::parse("Patient.where(a < 1)").is_err());
-        let unclosed = Expression::parse("Patient.name[0").expect_err("refused");
+        let unclosed =
+            Expression::parse("Patient.name[0").expect_err("an open index should be refused");
         assert_eq!(
             unclosed.message,
             "FHIRPath: expected CloseBracket, found None"
